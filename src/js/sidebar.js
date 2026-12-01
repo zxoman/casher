@@ -1,12 +1,33 @@
 window.currencySymbol = 'ج.م';
 
+// Electron wraps a rejected IPC call as
+//   Error invoking remote method 'db-run': Error: <the real message>
+// The user only needs the real message, so strip the plumbing before showing it.
+window.friendlyError = function(msg) {
+  if (!msg) return 'حصل خطأ غير متوقع';
+  return String(msg)
+    .replace(/^Error invoking remote method '[^']*':\s*/i, '')
+    .replace(/^(Error:\s*)+/i, '')
+    .trim() || 'حصل خطأ غير متوقع';
+};
+
 window.showAlert = function(msg, type) {
   type = type || 'success';
   const el = document.createElement('div');
   el.className = 'notification ' + type;
   el.textContent = msg;
-  document.body.appendChild(el);
-  setTimeout(function() { el.remove(); }, 2500);
+  // Errors need to stay long enough to read and to be dismissible; a success
+  // toast can disappear on its own.
+  if (type === 'error') {
+    el.style.cursor = 'pointer';
+    el.title = 'اضغط للإغلاق';
+    el.addEventListener('click', function() { el.remove(); });
+    document.body.appendChild(el);
+    setTimeout(function() { el.remove(); }, 7000);
+  } else {
+    document.body.appendChild(el);
+    setTimeout(function() { el.remove(); }, 2500);
+  }
 };
 
 window.showPrompt = function(label, defaultValue) {
@@ -81,17 +102,26 @@ window.applyPermGates = function (gates) {
   });
 };
 window.addEventListener('unhandledrejection', (e) => {
-  const msg = (e.reason && e.reason.message) || String(e.reason || '');
-  if (!msg) return;
+  const raw = (e.reason && e.reason.message) || String(e.reason || '');
+  if (!raw) return;
   e.preventDefault();
-  if (/انتهت الجلسة/.test(msg)) {
+  if (/انتهت الجلسة/.test(raw)) {
     localStorage.removeItem('user');
     localStorage.removeItem('loginTime');
     window.location.href = 'login.html';
     return;
   }
+  const msg = window.friendlyError(raw);
   if (window.showAlert) window.showAlert(msg, 'error');
   else console.error(msg);
+});
+
+// A synchronous throw in a page handler never reaches the promise hook above,
+// so catch it too and surface the same clean message.
+window.addEventListener('error', (e) => {
+  if (!e || !e.message) return;
+  const msg = window.friendlyError(e.message);
+  if (window.showAlert) window.showAlert(msg, 'error');
 });
 
 // Escape helper - use this for ANY value coming from the database before it

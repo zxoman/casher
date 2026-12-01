@@ -316,6 +316,7 @@
     document.getElementById('purchaseForm').addEventListener('keydown', function(e) { if (e.key === 'Enter') e.preventDefault(); });
     document.getElementById('purchaseForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      try {
       if (purchaseItems.length === 0) { window.showAlert('أضف منتجات على الأقل', 'error'); return; }
       const supplierId = document.getElementById('purSupplier').value || null;
       const invoiceNum = document.getElementById('purInvoice').value || ('PUR-' + Date.now());
@@ -447,6 +448,10 @@
         closeModal('purchaseModal');
         loadPurchases();
         window.showAlert('تم حفظ فاتورة الشراء بنجاح');
+      }
+      } catch (err) {
+        // Keep the modal open so the entered purchase is not lost, and say why.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
       }
     });
 

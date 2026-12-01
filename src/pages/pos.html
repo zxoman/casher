@@ -695,6 +695,7 @@
 
     async function completeSale(noPrint) {
       if (cart.length === 0) { window.showAlert('السلة فارغة', 'error'); return; }
+      try {
       const { amount: manualDiscount, percent: discountPct } = getDiscount();
       const totalDiscount = Units.roundMoney(manualDiscount + cartPackageDiscount);
 
@@ -763,6 +764,11 @@
       loadData();
       loadDrawerBalance();
       loadSuspendedInvoices();
+      } catch (err) {
+        // The cart is only cleared after a successful sale, so a failure leaves
+        // it intact. Say why instead of failing silently.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
     }
 
     let activeShiftId = null;
@@ -867,6 +873,7 @@
     async function suspendInvoice() {
       if (cart.length === 0) { window.showAlert('السلة فارغة، لا يوجد فاتورة للتعليق', 'error'); return; }
       if (!await window.showConfirm('هل تريد تعليق هذه الفاتورة؟ يمكنك استرجاعها لاحقاً.')) return;
+      try {
       const total = cartTotal();
       const discountAmount = document.getElementById('discountAmount').value || 0;
       const discountType = document.getElementById('discountType').value;
@@ -903,6 +910,10 @@
       renderCart();
       window.showAlert('✅ تم تعليق الفاتورة بنجاح');
       loadSuspendedInvoices();
+      } catch (err) {
+        // The cart is untouched until the insert succeeds, so nothing is lost.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
     }
 
     async function loadSuspendedInvoices() {

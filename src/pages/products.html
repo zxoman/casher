@@ -247,6 +247,7 @@
 
     document.getElementById('productForm').addEventListener('submit', async (e) => {
       e.preventDefault();
+      try {
       const id = document.getElementById('productId').value;
       const sellUnit = productUnitValue();
       // Containers only apply to counted pieces; a weight product never keeps a
@@ -326,6 +327,10 @@
       closeModal('productModal');
       await syncProductContainerStocks();
       loadProducts();
+      } catch (err) {
+        // Keep the form open so the entered product is not lost, and say why.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
     });
 
     async function syncProductContainerStocks() {

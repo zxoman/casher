@@ -247,24 +247,29 @@
       window._editingSale = { id: sale.id, items: items.map(i => ({ ...i, _qty: i.quantity, _price: i.price })), invoice: sale.invoice_number, origTotal: sale.total_amount, discount: sale.discount || 0, paid: sale.paid_amount || 0, method: sale.payment_method, customerId: sale.customer_id, customerName: sale.customer_name, customerPhone: sale.customer_phone, createdAt: sale.created_at, remaining_amount: sale.remaining_amount, payment_breakdown: sale.payment_breakdown };
 
       const remaining = Math.max(0, sale.total_amount - (sale.discount||0) - (sale.paid_amount||0));
+      // A view-only user can open an invoice from the list, but the modal must
+      // not offer edits they are not allowed to save. The guard in main still
+      // rejects any write, this just stops the UI from inviting one.
+      const canEdit = window.can('invoices', 'e');
+      const dis = canEdit ? '' : ' disabled';
       const custOptions = allCustomers.map(c => `<option value="${c.id}" ${sale.customer_id === c.id ? 'selected' : ''}>${c.name}${c.phone ? ' ('+c.phone+')' : ''}</option>`).join('');
       let html = `<div style="margin-bottom:12px;display:flex;flex-wrap:wrap;gap:12px;padding:10px;background:var(--card);border-radius:6px">
         <div style="flex:1;min-width:120px"><strong>رقم الفاتورة:</strong> ${sale.invoice_number}</div>
-        <div style="flex:1;min-width:120px"><strong>العميل:</strong> <select id="editInvCustomer" onchange="updateInvTotals()" style="padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px;max-width:180px"><option value="">بدون عميل</option>${custOptions}</select></div>
+        <div style="flex:1;min-width:120px"><strong>العميل:</strong> <select id="editInvCustomer" onchange="updateInvTotals()"${dis} style="padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px;max-width:180px"><option value="">بدون عميل</option>${custOptions}</select></div>
         <div style="flex:1;min-width:120px"><strong>التاريخ:</strong> ${sale.created_at ? new Date(sale.created_at + (sale.created_at.includes('Z') || sale.created_at.includes('+') ? '' : 'Z')).toLocaleString('ar-EG') : sale.created_at}</div>
       </div>`;
 
       html += `<div style="margin-bottom:8px;display:flex;gap:8px;align-items:center">
         <span style="font-weight:700">طريقة الدفع:</span>
-        <select id="editInvMethod" style="padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px">
+        <select id="editInvMethod"${dis} style="padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px">
           <option value="cash" ${sale.payment_method==='cash'?'selected':''}>نقدي</option>
           <option value="vodafone" ${sale.payment_method==='vodafone'?'selected':''}>فودافون كاش</option>
           <option value="instapay" ${sale.payment_method==='instapay'?'selected':''}>انستاباي</option>
         </select>
         <span style="font-weight:700;margin-right:8px">الخصم:</span>
-        <input type="number" id="editInvDiscount" value="${sale.discount||0}" step="0.01" min="0" oninput="updateInvTotals()" style="width:80px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px">
+        <input type="number" id="editInvDiscount" value="${sale.discount||0}" step="0.01" min="0" oninput="updateInvTotals()"${dis} style="width:80px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px">
         <span style="font-weight:700;margin-right:8px">المدفوع:</span>
-        <input type="number" id="editInvPaid" value="${sale.paid_amount||0}" step="0.01" min="0" oninput="updateInvTotals()" style="width:100px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px">
+        <input type="number" id="editInvPaid" value="${sale.paid_amount||0}" step="0.01" min="0" oninput="updateInvTotals()"${dis} style="width:100px;padding:4px 8px;border:1px solid var(--border);border-radius:4px;font-size:13px">
         <span style="font-weight:700;margin-right:8px">المتبقي:</span>
         <span id="editInvRemaining" style="font-weight:700;font-size:16px;color:${remaining>0?'var(--danger)':'var(--success)'}">${remaining.toLocaleString()}</span>
       </div>`;
@@ -279,17 +284,17 @@
         const origCell = orig ? `<span style="color:var(--text-secondary);font-size:11px;text-decoration:line-through">${Number(i.original_price).toLocaleString()}</span><span style="color:var(--danger);font-weight:700"> ${Number(i.price).toLocaleString()}</span>` : `<span style="color:var(--text-secondary)">${Number(i.price).toLocaleString()}</span>`;
         html += `<tr>
           <td style="font-weight:700">${i.product_name || '-'}${Units.isWeightUnit(i.unit) ? ` <span style="font-size:11px;color:var(--text-secondary);">(${i.unit})</span>` : ''}</td>
-          <td style="width:70px"><input type="number" class="inv-item-qty" value="${Units.roundQty(i.quantity, i.unit)}" min="${Units.minQty(i.unit)}" step="${Units.qtyStep(i.unit)}" data-idx="${idx}" data-itemid="${i.id}" oninput="onInvItemChange(${sale.id}, this)" style="width:60px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;text-align:center"></td>
-          <td style="width:80px"><input type="number" class="inv-item-price" value="${i.price}" step="0.01" min="0" data-idx="${idx}" data-itemid="${i.id}" oninput="onInvItemChange(${sale.id}, this)" style="width:70px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;text-align:center"></td>
+          <td style="width:70px"><input type="number" class="inv-item-qty" value="${Units.roundQty(i.quantity, i.unit)}" min="${Units.minQty(i.unit)}" step="${Units.qtyStep(i.unit)}" data-idx="${idx}" data-itemid="${i.id}" oninput="onInvItemChange(${sale.id}, this)"${dis} style="width:60px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;text-align:center"></td>
+          <td style="width:80px"><input type="number" class="inv-item-price" value="${i.price}" step="0.01" min="0" data-idx="${idx}" data-itemid="${i.id}" oninput="onInvItemChange(${sale.id}, this)"${dis} style="width:70px;padding:3px 6px;border:1px solid var(--border);border-radius:4px;text-align:center"></td>
           <td style="white-space:nowrap">${origCell}</td>
           <td style="font-weight:700"><span class="inv-item-total">${Number(i.total).toLocaleString()}</span></td>
           <td style="display:flex;gap:4px">
-            <button class="btn btn-sm btn-danger" onclick="deleteSaleItemFromModal(${sale.id},${i.id})" title="حذف" style="padding:2px 8px;font-size:12px">✕</button>
+            ${canEdit ? `<button class="btn btn-sm btn-danger" onclick="deleteSaleItemFromModal(${sale.id},${i.id})" title="حذف" style="padding:2px 8px;font-size:12px">✕</button>` : ''}
           </td>
         </tr>`;
       });
       html += `</tbody></table>`;
-      html += `<button class="btn btn-sm btn-primary" onclick="showAddItemToInvoice(${sale.id})" style="margin:8px 0">➕ إضافة منتج</button>`;
+      if (canEdit) html += `<button class="btn btn-sm btn-primary" onclick="showAddItemToInvoice(${sale.id})" style="margin:8px 0">➕ إضافة منتج</button>`;
 
       if (returns.length > 0) {
         html += `<h4 style="margin-top:12px">المرتجعات</h4><table style="font-size:12px"><thead><tr><th>المنتج</th><th>الكمية</th><th>القيمة</th><th>الوجهة</th></tr></thead><tbody>`;
@@ -300,7 +305,7 @@
       }
 
       html += `<div style="display:flex;gap:8px;margin-top:12px">
-        <button class="btn btn-primary" onclick="saveInvoiceChanges()" style="flex:1">💾 حفظ التعديلات</button>
+        ${canEdit ? `<button class="btn btn-primary" onclick="saveInvoiceChanges()" style="flex:1">💾 حفظ التعديلات</button>` : ''}
         <button class="btn" style="background:var(--border);flex:1" onclick="closeModal()">إغلاق</button>
       </div>`;
 
@@ -399,6 +404,7 @@
     async function saveInvoiceChanges() {
       const ctx = window._editingSale;
       if (!ctx) return;
+      try {
 
       const discount = Units.roundMoney(parseFloat(document.getElementById('editInvDiscount').value) || 0);
       const paid = Units.roundMoney(parseFloat(document.getElementById('editInvPaid').value) || 0);
@@ -465,6 +471,10 @@
       closeModal();
       window.showAlert('✅ تم حفظ التعديلات');
       loadInvoices();
+      } catch (err) {
+        // The modal stays open so the edit is not lost; the message says why.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
     }
 
     let _addItemSelectedId = null;

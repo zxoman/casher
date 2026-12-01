@@ -124,9 +124,22 @@ const SQL_BLOCKED_TABLES = ['users', 'audit_log'];
 // table -> verb (i=insert, u=update, d=delete) -> acceptable [module, action].
 // A write passes when it satisfies ANY listed pair.
 const TABLE_PERMS = {
-  // POS may move stock, and only stock: prices and cost need products.e.
-  products:            { i: [['products', 'a']], u: [['products', 'e'], ['pos', 'a']], d: [['products', 'd']],
-                        restrict: { u: { pos: ['stock'] } } },
+  // Stock movement belongs to the module that causes it: POS, invoices and
+  // purchases all move stock, but only the products page may rewrite the price
+  // list. Each route is limited to the columns it legitimately owns, so "may
+  // edit an invoice" never also means "may rewrite the price list".
+  products:            { i: [['products', 'a']],
+                         u: [['products', 'e'], ['pos', 'a'], ['invoices', 'a'], ['invoices', 'e'],
+                             ['purchases', 'a'], ['purchases', 'e'], ['products', 'a']],
+                         d: [['products', 'd']],
+                         restrict: { u: {
+                           'pos.a': ['stock'],
+                           'invoices.a': ['stock'],
+                           'invoices.e': ['stock'],
+                           'purchases.a': ['stock', 'buy_price'],
+                           'purchases.e': ['stock', 'buy_price'],
+                           'products.a': ['stock', 'barcode']
+                         } } },
   categories:          { i: [['categories', 'a']], u: [['categories', 'e']], d: [['categories', 'd']] },
   promotions:          { i: [['promotions', 'a']], u: [['promotions', 'e']], d: [['promotions', 'd']] },
   promotion_products:  { i: [['promotions', 'a']], u: [['promotions', 'a']], d: [['promotions', 'd']] },
@@ -140,7 +153,9 @@ const TABLE_PERMS = {
   purchases:           { i: [['purchases', 'a']], u: [['purchases', 'e']], d: [['purchases', 'd']] },
   purchase_items:      { i: [['purchases', 'a']], u: [['purchases', 'e']], d: [['purchases', 'd']] },
   returns:             { i: [['returns', 'a']], u: [['returns', 'e']], d: [['returns', 'd']] },
-  suspended_invoices:  { i: [['invoices', 'a']], u: [['invoices', 'e']], d: [['invoices', 'd']] },
+  // Suspending and restoring a held invoice is part of the POS workflow, so a
+  // cashier with pos.a may do it without needing the invoices module.
+  suspended_invoices:  { i: [['invoices', 'a'], ['pos', 'a']], u: [['invoices', 'e']], d: [['invoices', 'd'], ['pos', 'a']] },
   // extra-permission tables: named handlers only
   expenses:            {},
   drawer_log:          {},
@@ -155,6 +170,11 @@ const TABLE_PERMS = {
 };
 
 const SQL_DDL = /\b(drop|alter|attach|detach|vacuum|pragma|reindex|create)\b/i;
+
+// The guard's verbs are i/u/d, while the permission model uses a/e/d. Map the
+// write verbs to the same wording so the message names the real operation
+// ("تعديل") instead of falling back to a vague "كتابة".
+const SQL_WRITE_LABELS = { i: 'إضافة', u: 'تعديل', d: 'حذف' };
 
 // Works out which (module, action) a write statement needs, or null for reads.
 
@@ -195,17 +215,17 @@ function guardSql(sql, isWrite) {
     const known = allowed.filter(([m]) => PERMISSION_SCHEMA[m]);
     const def = PERMISSION_SCHEMA[known.length ? known[0][0] : allowed[0][0]];
     const label = def ? def.label : allowed[0][0];
-    const what = BASE_ACTIONS[req.verb] || 'كتابة';
+    const what = SQL_WRITE_LABELS[req.verb] || 'كتابة';
     throw new Error(`مفيش صلاحية: ${label} - ${what}`);
   }
   // A restricted route (POS on products) is only good for its own columns.
   const restrict = perTable.restrict && perTable.restrict[req.verb];
   if (restrict) {
-    const wide = authorising.filter(([mod]) => !restrict[mod]);
+    const wide = authorising.filter(([mod, act]) => !restrict[mod + '.' + act]);
     if (!wide.length) {
       const cols = updateSetColumns(sql);
       if (!cols) throw new Error('الاستعلام غير واضح - مش قادر أتحقق من الأعمدة');
-      const allowedCols = [...new Set(authorising.flatMap(([mod]) => restrict[mod] || []))];
+      const allowedCols = [...new Set(authorising.flatMap(([mod, act]) => restrict[mod + '.' + act] || []))];
       const extra = cols.filter(c => !allowedCols.includes(c));
       if (extra.length) {
         const owner = PERMISSION_SCHEMA[req.table] ? PERMISSION_SCHEMA[req.table].label : req.table;
