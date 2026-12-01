@@ -100,6 +100,7 @@
     </div>
   </div>
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -152,6 +153,9 @@
     async function loadData() {
       loadDrawerBalance();
       products = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      // A product may carry several barcodes; load them once so scanning and
+      // searching find the product by any of them.
+      await Barcodes.attach(products);
       customers = await window.api.db.all("SELECT * FROM customers WHERE COALESCE(archived,0)=0 ORDER BY name");
       await loadCompositions();
       await loadPromotions();
@@ -234,7 +238,7 @@
     function quickAddSearch() {
       const q = document.getElementById('productSearch').value.trim().toLowerCase();
       if (!q) return;
-      const byCode = products.filter(p => p.barcode && p.barcode.toLowerCase() === q);
+      const byCode = products.filter(p => Barcodes.has(p, q));
       const byId = /^p\d+$/i.test(q) ? products.filter(p => p.id === parseInt(q.slice(1))) : [];
       const matches = byCode.length > 0 ? byCode : byId;
       if (matches.length === 1) {
@@ -275,8 +279,7 @@
       let html = products
         .filter(p => {
           if (!q) return true;
-          if (p.name.toLowerCase().includes(q)) return true;
-          if (p.barcode && p.barcode.includes(q)) return true;
+          if (Barcodes.search(p, q)) return true;
           if (/^p\d+$/i.test(q) && p.id === parseInt(q.slice(1), 10)) return true;
           return false;
         })

@@ -398,6 +398,29 @@ function createTables() {
     CREATE INDEX IF NOT EXISTS idx_products_barcode   ON products(barcode);
     CREATE INDEX IF NOT EXISTS idx_returns_sale       ON returns(sale_id);
   `);
+  // One product can carry more than one barcode: the supplier's label, the
+  // shop's own label and an old sticker may all point at the same item.
+  // products.barcode stays the primary so every existing query keeps working;
+  // every barcode also lives here so a scanner can find the product by any of
+  // them. Uniqueness is per product only, because two products may legitimately
+  // share a supplier barcode (the POS asks which one is meant).
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS product_barcodes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      product_id INTEGER NOT NULL,
+      barcode TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (product_id) REFERENCES products(id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_product_barcodes_unique ON product_barcodes(product_id, barcode);
+    CREATE INDEX IF NOT EXISTS idx_product_barcodes_barcode ON product_barcodes(barcode);
+  `);
+  // Seed the primary barcode for products that predate this table. INSERT OR
+  // IGNORE keeps it idempotent and leaves barcodes the user removed alone.
+  try {
+    db.exec(`INSERT OR IGNORE INTO product_barcodes (product_id, barcode)
+             SELECT id, barcode FROM products WHERE barcode IS NOT NULL AND TRIM(barcode) <> ''`);
+  } catch (e) {}
   db.exec(`
     CREATE TABLE IF NOT EXISTS drawer_log (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

@@ -144,6 +144,10 @@ const TABLE_PERMS = {
   promotions:          { i: [['promotions', 'a']], u: [['promotions', 'e']], d: [['promotions', 'd']] },
   promotion_products:  { i: [['promotions', 'a']], u: [['promotions', 'a']], d: [['promotions', 'd']] },
   product_compositions:{ i: [['promotions', 'a']], u: [['promotions', 'a']], d: [['promotions', 'd']] },
+  // Extra barcodes for a product. Adding/editing a product owns its barcode
+  // list; deleting a product takes its barcodes with it (FK cascade).
+  product_barcodes:    { i: [['products', 'a'], ['products', 'e']], u: [['products', 'e']],
+                         d: [['products', 'e'], ['products', 'd']] },
   customers:           { i: [['customers', 'a']], u: [['customers', 'e']], d: [['customers', 'd']] },
   suppliers:           { i: [['suppliers', 'a']], u: [['suppliers', 'e']], d: [['suppliers', 'd']] },
   // Selling and invoicing both create sales, so either module can insert them.

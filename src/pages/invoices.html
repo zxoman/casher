@@ -110,6 +110,7 @@
 
   <script src="../js/pager.js"></script>
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -183,19 +184,19 @@
         // Barcode first, exactly: a scan sends the whole code and "this product,
         // every invoice it was on" is the question being asked. Keeping it in its
         // own subquery stops the barcode test from colliding with s.id.
-        where += ` AND (s.id = ? OR s.invoice_number LIKE ? OR s.id IN (SELECT sale_id FROM sale_items si2 LEFT JOIN products p2 ON si2.product_id = p2.id WHERE p2.name LIKE ?) OR s.id IN (SELECT sale_id FROM sale_items si3 LEFT JOIN products p3 ON si3.product_id = p3.id WHERE p3.barcode = ?)`;
-        params.push(parseInt(q), `%${q}%`, `%${q}%`, q);
+        where += ` AND (s.id = ? OR s.invoice_number LIKE ? OR s.id IN (SELECT sale_id FROM sale_items si2 LEFT JOIN products p2 ON si2.product_id = p2.id WHERE p2.name LIKE ?) OR s.id IN (SELECT sale_id FROM sale_items si3 LEFT JOIN products p3 ON si3.product_id = p3.id WHERE p3.barcode = ? OR EXISTS (SELECT 1 FROM product_barcodes pb3 WHERE pb3.product_id = p3.id AND pb3.barcode = ?))`;
+        params.push(parseInt(q), `%${q}%`, `%${q}%`, q, q);
         // Typed-in barcodes are usually partial, but a short digit string is
         // almost always an invoice id/number. Partial-matching every barcode
         // would make "3" return the whole book, so only widen from 4 digits up.
         if (q.length >= BARCODE_PARTIAL_MIN) {
-          where += ` OR s.id IN (SELECT sale_id FROM sale_items si4 LEFT JOIN products p4 ON si4.product_id = p4.id WHERE p4.barcode LIKE ?)`;
-          params.push(`%${q}%`);
+          where += ` OR s.id IN (SELECT sale_id FROM sale_items si4 LEFT JOIN products p4 ON si4.product_id = p4.id WHERE p4.barcode LIKE ? OR EXISTS (SELECT 1 FROM product_barcodes pb4 WHERE pb4.product_id = p4.id AND pb4.barcode LIKE ?))`;
+          params.push(`%${q}%`, `%${q}%`);
         }
         where += `)`;
       } else if (q) {
-        where += ` AND (s.invoice_number LIKE ? OR c.name LIKE ? OR s.id IN (SELECT sale_id FROM sale_items si2 LEFT JOIN products p2 ON si2.product_id = p2.id WHERE p2.name LIKE ? OR p2.barcode LIKE ?))`;
-        params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+        where += ` AND (s.invoice_number LIKE ? OR c.name LIKE ? OR s.id IN (SELECT sale_id FROM sale_items si2 LEFT JOIN products p2 ON si2.product_id = p2.id WHERE p2.name LIKE ? OR p2.barcode LIKE ? OR EXISTS (SELECT 1 FROM product_barcodes pb2 WHERE pb2.product_id = p2.id AND pb2.barcode LIKE ?)))`;
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
       }
       if (date) {
         where += ` AND DATE(s.created_at) = ?`;
@@ -482,6 +483,7 @@
 
     async function showAddItemToInvoice(saleId) {
       _addItemProducts = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      await Barcodes.attach(_addItemProducts);
       _addItemSelectedId = null;
       const html = `
         <div class="form-group">
@@ -515,7 +517,7 @@
       const q = document.getElementById('addItemSearch').value.trim().toLowerCase();
       const container = document.getElementById('addItemSuggestions');
       if (!q) { container.style.display = 'none'; return; }
-      const filtered = _addItemProducts.filter(p => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.toLowerCase().includes(q)));
+      const filtered = _addItemProducts.filter(p => Barcodes.search(p, q));
       if (!filtered.length) { container.style.display = 'block'; container.innerHTML = '<div style="padding:12px;text-align:center;color:var(--text-secondary)">لا توجد نتائج</div>'; return; }
       container.style.display = 'block';
       container.innerHTML = filtered.map(p => `<div class="add-item-suggestion" data-id="${p.id}" data-name="${p.name}" data-price="${p.sell_price}" data-stock="${p.stock||0}" onclick="selectAddItemProduct(this)" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;transition:background .15s" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''"><span>${p.name}${Units.isWeightUnit(p.unit) ? ` <span style="font-size:11px;color:var(--text-secondary);">(${p.unit})</span>` : ''}</span><span style="color:var(--text-secondary);font-size:12px">${Number(p.sell_price).toLocaleString()}${Units.isWeightUnit(p.unit) ? ' / ' + p.unit : ''} — 📦 ${Units.fullQty(p.stock||0, p.unit)}</span></div>`).join('');
@@ -524,7 +526,7 @@
     function quickAddItemProduct() {
       const q = document.getElementById('addItemSearch').value.trim().toLowerCase();
       if (!q) return;
-      const byBarcode = _addItemProducts.filter(p => p.barcode && p.barcode.toLowerCase() === q);
+      const byBarcode = _addItemProducts.filter(p => Barcodes.has(p, q));
       const matches = byBarcode.length > 0 ? byBarcode : _addItemProducts.filter(p => p.name.toLowerCase() === q);
       if (matches.length === 1) {
         selectAddItemProduct_byId(matches[0].id, matches[0].sell_price, matches[0].name);
@@ -678,6 +680,7 @@
     }
 
     async function saveInvoice() {
+      try {
       const id = window._editSaleId;
       const sale = await window.api.db.get("SELECT * FROM sales WHERE id=?", [id]);
       if (!sale) return;
@@ -703,6 +706,10 @@
       document.getElementById('editInvoiceModal').style.display = 'none';
       window.showAlert('تم تعديل الفاتورة بنجاح');
       loadInvoices();
+      } catch (err) {
+        // Keep the modal open so the typed values are not lost.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
     }
 
     async function printInvoice(id) {

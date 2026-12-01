@@ -87,6 +87,7 @@
     </div>
   </div>
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -134,7 +135,7 @@
       document.getElementById('purPrice').value = '';
       document.getElementById('purPriceHint').textContent = '';
       if (!q) { container.style.display = 'none'; return; }
-      const filtered = allPurchaseProducts.filter(p => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.toLowerCase().includes(q)));
+      const filtered = allPurchaseProducts.filter(p => Barcodes.search(p, q));
       if (filtered.length === 0) { container.style.display = 'none'; return; }
       if (filtered.length === 1) {
         selectPurchaseProductEl(filtered[0]);
@@ -142,7 +143,7 @@
         return;
       }
       container.innerHTML = filtered.map(p =>
-        `<div data-id="${p.id}" data-price="${p.buy_price}" data-name="${p.name.replace(/"/g,'&quot;')}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #000;font-size:13px;color:#000;font-weight: 1000;" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''" onclick="selectPurchaseProduct(this)">${p.name} — ${Number(p.buy_price).toLocaleString()}${Units.isWeightUnit(p.unit) ? ' / ' + p.unit : ''} <span style="font-size:11px;color:var(--text-secondary)">📦 ${Units.fullQty(p.stock, p.unit)}</span> ${p.barcode ? '('+p.barcode+')' : ''}</div>`
+        `<div data-id="${p.id}" data-price="${p.buy_price}" data-name="${p.name.replace(/"/g,'&quot;')}" style="padding:8px 12px;cursor:pointer;border-bottom:1px solid #000;font-size:13px;color:#000;font-weight: 1000;" onmouseover="this.style.background='var(--bg)'" onmouseout="this.style.background=''" onclick="selectPurchaseProduct(this)">${p.name} — ${Number(p.buy_price).toLocaleString()}${Units.isWeightUnit(p.unit) ? ' / ' + p.unit : ''} <span style="font-size:11px;color:var(--text-secondary)">📦 ${Units.fullQty(p.stock, p.unit)}</span> ${Barcodes.display(p) ? '('+Barcodes.display(p)+')' : ''}</div>`
       ).join('');
       container.style.display = 'block';
     }
@@ -179,8 +180,8 @@
       let sql = "SELECT DISTINCT pu.*, s.name as supplier_name, (SELECT COUNT(*) FROM purchase_items pi WHERE pi.purchase_id = pu.id) as items_count FROM purchases pu LEFT JOIN suppliers s ON pu.supplier_id = s.id";
       let params = [];
       if (q) {
-        sql += " LEFT JOIN purchase_items pi ON pi.purchase_id = pu.id LEFT JOIN products p ON pi.product_id = p.id WHERE s.name LIKE ? OR p.barcode LIKE ?";
-        params.push(`%${q}%`, `%${q}%`);
+        sql += " LEFT JOIN purchase_items pi ON pi.purchase_id = pu.id LEFT JOIN products p ON pi.product_id = p.id WHERE s.name LIKE ? OR p.barcode LIKE ? OR EXISTS (SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.barcode LIKE ?)";
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`);
       }
       sql += " ORDER BY pu.created_at DESC";
       const purchases = await window.api.db.all(sql, params);
@@ -218,6 +219,7 @@
       sel.innerHTML = '<option value="">اختر مورد</option>' + suppliers.map(s => `<option value="${s.id}">${s.name}</option>`).join('');
 
       allPurchaseProducts = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      await Barcodes.attach(allPurchaseProducts);
     }
 
     async function editPurchase(id) {
@@ -265,6 +267,7 @@
       renderPurchaseItems();
 
       allPurchaseProducts = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      await Barcodes.attach(allPurchaseProducts);
     }
 
     function addPurchaseItem() {

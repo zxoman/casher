@@ -86,6 +86,7 @@
   </div>
 
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -201,13 +202,14 @@
     // Product picker
     async function loadProducts() {
       allProducts = await window.api.db.all("SELECT id, name, barcode, sell_price, stock, unit FROM products WHERE stock > 0 ORDER BY name");
+      await Barcodes.attach(allProducts);
     }
 
     function filterPromoProducts() {
       const q = document.getElementById('promoProductSearch').value.trim().toLowerCase();
       const container = document.getElementById('promoSuggestions');
       if (!q) { container.style.display = 'none'; return; }
-      const filtered = allProducts.filter(p => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.toLowerCase().includes(q)));
+      const filtered = allProducts.filter(p => Barcodes.search(p, q));
       if (!filtered.length) {
         container.style.display = 'block';
         container.innerHTML = '<div style="padding:12px;text-align:center;color:var(--text-secondary)">لا توجد نتائج</div>';

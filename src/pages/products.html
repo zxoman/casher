@@ -45,8 +45,13 @@
       <form id="productForm">
         <input type="hidden" id="productId">
         <div class="form-row">
-          <div class="form-group"><label>الباركود</label><input type="text" id="pBarcode"></div>
+          <div class="form-group"><label>الباركود الأساسي</label><input type="text" id="pBarcode"></div>
           <div class="form-group"><label>الاسم *</label><input type="text" id="pName" required></div>
+        </div>
+        <div class="form-group" id="extraBarcodesGroup">
+          <label>باركودات إضافية <span style="font-size:11px;color:var(--text-secondary);font-weight:400">(اختياري — نفس المنتج بأكثر من باركود)</span></label>
+          <div id="extraBarcodesList"></div>
+          <button type="button" class="btn btn-sm" style="background:var(--border);margin-top:4px;" onclick="addExtraBarcodeRow()">➕ إضافة باركود</button>
         </div>
         <div class="form-row">
           <div class="form-group"><label>التصنيف</label><select id="pCategory"> <option value="">بدون تصنيف</option></select></div>
@@ -87,6 +92,7 @@
   </div>
   <script src="../js/pager.js"></script>
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -102,13 +108,21 @@
       prodPager.syncFilter(q);
       let where = ``;
       let params = [];
-      if (q) { where = " AND (p.name LIKE ? OR p.barcode LIKE ?)"; params.push(`%${q}%`, `%${q}%`); }
+      if (q) {
+        // The primary barcode lives on products; the rest live in
+        // product_barcodes. Search both so a secondary label finds the product.
+        where = " AND (p.name LIKE ? OR p.barcode LIKE ? OR EXISTS (SELECT 1 FROM product_barcodes pb WHERE pb.product_id = p.id AND pb.barcode LIKE ?))";
+        params.push(`%${q}%`, `%${q}%`, `%${q}%`);
+      }
       // p.id breaks ties so a page can't repeat or skip a row between loads
       const sql = "SELECT p.*, c.name as category_name FROM products p LEFT JOIN categories c ON p.category_id = c.id WHERE 1=1" + where + " ORDER BY p.name, p.id LIMIT ? OFFSET ?";
       const cnt = await window.api.db.get("SELECT COUNT(*) AS c FROM products p WHERE 1=1" + where, params);
       const total = (cnt && cnt.c) || 0;
       prodPager.clamp(total);
       const allProducts = await window.api.db.all(sql, [...params, prodPager.limit, prodPager.offset]);
+      // Load every product's extra barcodes in one query so the table can show
+      // them and the search hint stays accurate.
+      await Barcodes.attach(allProducts);
       prodPager.render(total);
       const comps = await window.api.db.all("SELECT * FROM product_compositions");
       const compMap = {};
@@ -138,9 +152,14 @@
             : (p.stock || 0);
           stockDisplay = `<span style="color:${low?'var(--danger)':'inherit'}">${shown}</span>`;
         }
+        const codes = Barcodes.toList(p);
+        const extraCodes = codes.length - 1;
+        const codeCell = codes.length
+          ? `<span title="${Barcodes.display(p)}">${codes[0]}${extraCodes > 0 ? ` <span style="font-size:10px;color:var(--text-secondary)" title="${Barcodes.display(p)}">+${extraCodes}</span>` : ''}</span>`
+          : '-';
         return `<tr>
           <td style="text-align:center"><input type="checkbox" ${p.in_capital !== 0 ? 'checked' : ''} onchange="toggleInCapital(${p.id}, this.checked)"></td>
-          <td>${p.barcode || '-'}</td>
+          <td>${codeCell}</td>
           <td>${p.name} ${comp ? '<span style="font-size:10px;color:var(--warning)">📦</span>' : ''}</td>
           <td style="font-size:12px;color:var(--primary)">${p.category_name || '-'}</td>
           <td>${Units.normalizeUnit(p.unit)}</td>
@@ -195,6 +214,65 @@
       }
     }
 
+    // --- Extra barcodes -------------------------------------------------------
+    // A product keeps its primary barcode in products.barcode; the rest are rows
+    // in product_barcodes. The form shows one input per extra barcode.
+    function addExtraBarcodeRow(value) {
+      const list = document.getElementById('extraBarcodesList');
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;gap:6px;margin-bottom:6px;';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.className = 'extra-barcode-input';
+      input.placeholder = 'باركود إضافي';
+      input.value = value || '';
+      input.style.cssText = 'flex:1;padding:8px;border:1px solid var(--border);border-radius:6px;';
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'btn btn-sm btn-danger';
+      remove.textContent = '✕';
+      remove.onclick = () => row.remove();
+      row.appendChild(input);
+      row.appendChild(remove);
+      list.appendChild(row);
+      if (!value) input.focus();
+    }
+
+    function clearExtraBarcodeRows() {
+      document.getElementById('extraBarcodesList').innerHTML = '';
+    }
+
+    function extraBarcodeValues() {
+      return [...document.querySelectorAll('.extra-barcode-input')]
+        .map(el => el.value.trim())
+        .filter(Boolean);
+    }
+
+    // Rewrite the barcode list for one product. The primary barcode is always
+    // kept, duplicates are dropped, and the primary is never repeated as an
+    // extra. Replacing the rows keeps the list in sync when the primary changes.
+    // A brand-new product passes keepExisting=true: a user with only "add"
+    // permission may insert barcodes but not delete them, and the new product
+    // has no old rows to clear anyway.
+    async function syncProductBarcodes(id, primary, keepExisting) {
+      const key = String(primary || '').toLowerCase();
+      const seen = new Set(key ? [key] : []);
+      const codes = [];
+      if (primary) codes.push(primary);
+      for (const b of extraBarcodeValues()) {
+        const k = b.toLowerCase();
+        if (seen.has(k)) continue;
+        seen.add(k);
+        codes.push(b);
+      }
+      if (!keepExisting) {
+        await window.api.db.run('DELETE FROM product_barcodes WHERE product_id=?', [id]);
+      }
+      for (const b of codes) {
+        await window.api.db.run('INSERT OR IGNORE INTO product_barcodes (product_id, barcode) VALUES (?,?)', [id, b]);
+      }
+    }
+
     async function showProductModal(editId) {
       document.getElementById('modalTitle').textContent = 'إضافة منتج';
       document.getElementById('productForm').reset();
@@ -205,6 +283,7 @@
       document.getElementById('pStock').readOnly = false;
       document.getElementById('pStock').style.background = '';
       document.getElementById('pStock').title = '';
+      clearExtraBarcodeRows();
       onProductUnitChange();
       await loadUnitProductSelect(null);
       document.getElementById('productModal').style.display = 'flex';
@@ -215,6 +294,13 @@
       document.getElementById('modalTitle').textContent = 'تعديل منتج';
       document.getElementById('productId').value = p.id;
       document.getElementById('pBarcode').value = p.barcode || '';
+      clearExtraBarcodeRows();
+      const savedBarcodes = await Barcodes.loadFor(id);
+      const primaryKey = String(p.barcode || '').toLowerCase();
+      for (const b of savedBarcodes) {
+        if (String(b).toLowerCase() === primaryKey) continue;
+        addExtraBarcodeRow(b);
+      }
       document.getElementById('pName').value = p.name;
       document.getElementById('pCategory').value = p.category_id || '';
       document.getElementById('pBuyPrice').value = p.buy_price;
@@ -305,6 +391,9 @@
           }
         }
         await window.api.db.run('UPDATE products SET barcode=?, name=?, category_id=?, buy_price=?, sell_price=?, wholesale_price=?, min_sell_price=?, stock=?, min_stock=?, description=?, unit=? WHERE id=?', [...data, id]);
+        // Keep the extra barcode list in step with the primary barcode and the
+        // inputs the user just edited.
+        await syncProductBarcodes(id, barcode);
         // Save composition link
         await window.api.db.run("DELETE FROM product_compositions WHERE container_id=?", [id]);
         if (unitId && compQty > 0) {
@@ -312,12 +401,14 @@
         }
       } else {
         const result = await window.api.db.run('INSERT INTO products (barcode, name, category_id, buy_price, sell_price, wholesale_price, min_sell_price, stock, min_stock, description, unit) VALUES (?,?,?,?,?,?,?,?,?,?,?)', data);
-        if (!document.getElementById('pBarcode').value) {
-          const genBarcode = 'P' + String(result.lastInsertRowid).padStart(5, '0');
-          await window.api.db.run('UPDATE products SET barcode=? WHERE id=?', [genBarcode, result.lastInsertRowid]);
-        }
-        // Save composition link for new product
         const newId = result.lastInsertRowid || result.id;
+        let newBarcode = document.getElementById('pBarcode').value;
+        if (!newBarcode) {
+          newBarcode = 'P' + String(newId).padStart(5, '0');
+          await window.api.db.run('UPDATE products SET barcode=? WHERE id=?', [newBarcode, newId]);
+        }
+        await syncProductBarcodes(newId, newBarcode, true);
+        // Save composition link for new product
         const newUnitId = Units.isPiece(sellUnit) ? document.getElementById('pCompUnitId').value : '';
         const newCompQty = parseInt(document.getElementById('pCompQty').value) || 1;
         if (newUnitId && newCompQty > 0) {
@@ -350,8 +441,40 @@
     }
 
     async function printBarcode(id) {
-      const p = await window.api.db.get("SELECT barcode, name, sell_price, unit FROM products WHERE id=?", [id]);
-      const code = p.barcode || ('P' + String(id).padStart(5, '0'));
+      const codes = await Barcodes.loadFor(id);
+      const p = await window.api.db.get("SELECT barcode, name FROM products WHERE id=?", [id]);
+      const list = Barcodes.toList({ barcode: p ? p.barcode : '', barcodes: codes });
+      if (!list.length) {
+        // Nothing saved yet: fall back to the generated code so the label still
+        // prints, matching the product row's own fallback.
+        list.push('P' + String(id).padStart(5, '0'));
+      }
+      if (list.length === 1) return printBarcodeCode(id, list[0]);
+      // More than one barcode: let the user choose which label to print.
+      const overlay = document.createElement('div');
+      overlay.className = 'modal-overlay';
+      overlay.style.display = 'flex';
+      overlay.style.zIndex = '1000';
+      overlay.onclick = (e) => { if (e.target === overlay) overlay.remove(); };
+      let html = '<div class="modal" style="max-width:360px;text-align:center;"><h3 style="margin-bottom:12px;">اختر الباركود للطباعة</h3>';
+      list.forEach((code, i) => {
+        html += `<div data-code="${encodeURIComponent(code)}" style="padding:10px 14px;margin:4px 0;background:var(--bg);border-radius:8px;cursor:pointer;font-weight:600;border:1px solid var(--border);" onmouseover="this.style.background='var(--primary)';this.style.color='#fff'" onmouseout="this.style.background='var(--bg)';this.style.color='inherit'">${window.esc(code)}${i === 0 ? ' <span style="font-size:10px;font-weight:400;">(أساسي)</span>' : ''}</div>`;
+      });
+      html += '<button class="btn" style="background:var(--border);margin-top:12px;width:100%;" onclick="this.closest(\'.modal-overlay\').remove()">إلغاء</button></div>';
+      overlay.innerHTML = html;
+      overlay.querySelectorAll('[data-code]').forEach(el => {
+        el.addEventListener('click', () => {
+          const code = decodeURIComponent(el.dataset.code);
+          overlay.remove();
+          printBarcodeCode(id, code);
+        });
+      });
+      document.body.appendChild(overlay);
+    }
+
+    async function printBarcodeCode(id, code) {
+      const p = await window.api.db.get("SELECT name, sell_price, unit FROM products WHERE id=?", [id]);
+      const codeJs = JSON.stringify(String(code)).replace(/<\//g, '<\\/');
       const win = window.open('', '_blank', 'width=250,height=100');
       win.document.write(`<html dir="ltr"><head><style>
         body{margin:0;padding:0;font-family:sans-serif}
@@ -368,8 +491,8 @@
       </div>
       <script src="../js/JsBarcode.all.min.js"><\/script>
       <script>
-        JsBarcode("#barcode", "${code}", {width:1,height:28,displayValue:true,fontSize:9,margin:0});
-        JsBarcode("#barcode2", "${code}", {width:1,height:28,displayValue:true,fontSize:9,margin:0});
+        JsBarcode("#barcode", ${codeJs}, {width:1,height:28,displayValue:true,fontSize:9,margin:0});
+        JsBarcode("#barcode2", ${codeJs}, {width:1,height:28,displayValue:true,fontSize:9,margin:0});
         setTimeout(() => { window.print(); window.close(); }, 200);
       <\/script>
       </body></html>`);

@@ -126,6 +126,7 @@
     </div>
   </div>
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -241,6 +242,7 @@
 
     async function showReturnModal() {
       allProducts = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      await Barcodes.attach(allProducts);
       document.getElementById('returnSearch').value = '';
       document.getElementById('saleInfo').innerHTML = '';
       document.getElementById('returnList').innerHTML = '';
@@ -267,7 +269,8 @@
       const cust = sale.customer_id ? await window.api.db.get("SELECT name FROM customers WHERE id=?", [sale.customer_id]) : null;
       currentSaleCustomer = cust ? cust.name : null;
       document.getElementById('saleInfo').innerHTML = `✅ فاتورة <b>${sale.invoice_number}</b> — العميل: ${currentSaleCustomer || '-'} | الإجمالي: ${Number(sale.total_amount).toLocaleString()} | المدفوع: ${Number(sale.paid_amount).toLocaleString()} | متبقي للعميل: <b style="color:var(--danger)">${Number(sale.remaining_amount).toLocaleString()}</b>`;
-      saleInvoiceItems = await window.api.db.all("SELECT si.product_id, si.quantity AS inv_qty, si.price, p.name, p.stock, p.unit, COALESCE((SELECT SUM(r.quantity) FROM returns r WHERE (r.type='sale' OR r.type IS NULL) AND r.sale_id = si.sale_id AND r.product_id = si.product_id),0) AS returned FROM sale_items si LEFT JOIN products p ON p.id = si.product_id WHERE si.sale_id = ?", [sale.id]);
+      saleInvoiceItems = await window.api.db.all("SELECT si.product_id, si.quantity AS inv_qty, si.price, p.name, p.stock, p.unit, p.barcode, COALESCE((SELECT SUM(r.quantity) FROM returns r WHERE (r.type='sale' OR r.type IS NULL) AND r.sale_id = si.sale_id AND r.product_id = si.product_id),0) AS returned FROM sale_items si LEFT JOIN products p ON p.id = si.product_id WHERE si.sale_id = ?", [sale.id]);
+      await Barcodes.attach(saleInvoiceItems);
       renderReturnList();
       updateReturnTotal();
     }
@@ -283,7 +286,7 @@
       if (!q) return;
       const ql = q.toLowerCase();
 
-      const prod = allProducts.filter(p => p.barcode && String(p.barcode).toLowerCase() === ql);
+      const prod = allProducts.filter(p => Barcodes.has(p, ql));
       if (prod.length === 1) { addScannedSaleProduct(prod[0], input); return; }
       if (prod.length > 1) {
         chooseProductAmong(prod, (id) => {
@@ -369,8 +372,7 @@
         return;
       }
       const q = document.getElementById('returnSearch').value.trim().toLowerCase();
-      const filtered = q ? saleInvoiceItems.filter(i => (i.name || '').toLowerCase().includes(q) || (i.stock != null && String(i.barcode || '').toLowerCase().includes(q))) : saleInvoiceItems;
-      const list = q ? saleInvoiceItems.filter(i => (i.name || '').toLowerCase().includes(q) || (i.barcode && String(i.barcode).toLowerCase().includes(q))) : saleInvoiceItems;
+      const list = q ? saleInvoiceItems.filter(i => Barcodes.search(i, q)) : saleInvoiceItems;
       if (!list.length) { container.innerHTML = '<div style="padding:16px;text-align:center;color:var(--text-secondary);font-size:14px;">لا توجد أصناف مطابقة</div>'; renderSelectedSaleReturns(); return; }
       container.innerHTML = list.map(i => {
         const available = Units.roundQty((i.inv_qty || 0) - (i.returned || 0), i.unit);
@@ -564,6 +566,7 @@
       currentPurchaseInvoice = null;
       currentPurchaseRemaining = 0;
       allProducts = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      await Barcodes.attach(allProducts);
       renderPurchaseReturnList();
       document.getElementById('purchaseReturnModal').style.display = 'flex';
       setTimeout(() => document.getElementById('purchaseReturnSearch').focus(), 100);
@@ -617,7 +620,7 @@
       if (!q) return;
       const ql = q.toLowerCase();
 
-      const prod = allProducts.filter(p => p.barcode && p.barcode.toLowerCase() === ql);
+      const prod = allProducts.filter(p => Barcodes.has(p, ql));
       if (prod.length === 1) { addScannedProduct(prod[0], input); return; }
       if (prod.length > 1) {
         chooseProductAmong(prod, (id) => {
@@ -658,7 +661,7 @@
 
     function renderPurchaseReturnList() {
       const q = document.getElementById('purchaseReturnSearch').value.trim().toLowerCase();
-      const filtered = q ? allProducts.filter(p => p.name.toLowerCase().includes(q) || (p.barcode && p.barcode.toLowerCase().includes(q))) : allProducts;
+      const filtered = q ? allProducts.filter(p => Barcodes.search(p, q)) : allProducts;
       const container = document.getElementById('purchaseReturnList');
       container.innerHTML = filtered.map(p => {
         const sel = selectedPurchaseReturns.find(s => s.id === p.id);
@@ -854,7 +857,8 @@
       const bits = [];
       if (p.size) bits.push('مقاس ' + p.size);
       if (p.color) bits.push(p.color);
-      if (p.barcode) bits.push('باركود ' + p.barcode);
+      const codes = Barcodes.display(p);
+      if (codes) bits.push('باركود ' + codes);
       if (Units.isWeightUnit(p.unit)) bits.push(p.unit);
       return bits.join(' · ');
     }
@@ -901,6 +905,7 @@
       // Refreshed on open like the other two modals, so a product added since
       // the page loaded is still findable by barcode.
       allProducts = await window.api.db.all("SELECT * FROM products ORDER BY name");
+      await Barcodes.attach(allProducts);
       quickReturnItems = [];
       document.getElementById('quickProductSearch').value = '';
       document.getElementById('quickProductResults').style.display = 'none';
@@ -925,9 +930,8 @@
       const ql = String(q || '').trim().toLowerCase();
       if (ql.length < 1) { box.style.display = 'none'; box.innerHTML = ''; return; }
       // Exact barcode wins outright, the way a scanner expects.
-      const exact = allProducts.filter(p => p.barcode && String(p.barcode).toLowerCase() === ql);
-      const rest = exact.length ? [] : allProducts.filter(p =>
-        (p.name || '').toLowerCase().includes(ql) || (p.barcode && String(p.barcode).toLowerCase().includes(ql)));
+      const exact = allProducts.filter(p => Barcodes.has(p, ql));
+      const rest = exact.length ? [] : allProducts.filter(p => Barcodes.search(p, ql));
       const list = (exact.length ? exact : rest).slice(0, 40);
       if (!list.length) { box.style.display = 'none'; box.innerHTML = ''; return; }
       box.style.display = 'block';
@@ -944,7 +948,7 @@
       const input = document.getElementById('quickProductSearch');
       const ql = input.value.trim().toLowerCase();
       if (!ql) return;
-      const exact = allProducts.filter(p => p.barcode && String(p.barcode).toLowerCase() === ql);
+      const exact = allProducts.filter(p => Barcodes.has(p, ql));
       if (exact.length === 1) { quickPickProduct(exact[0].id); return; }
       if (exact.length > 1) {
         document.getElementById('quickProductResults').style.display = 'none';

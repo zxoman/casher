@@ -68,6 +68,7 @@
     </main>
   </div>
   <script src="../js/units.js"></script>
+  <script src="../js/barcodes.js"></script>
   <script>
     const user = JSON.parse(localStorage.getItem('user'));
     if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
@@ -279,6 +280,8 @@
       }
       productSql += " ORDER BY p.name ASC";
       const products = await window.api.db.all(productSql, productParams);
+      // Show every barcode a product carries, not only the primary one.
+      await Barcodes.attach(products);
 
       let salesSql = `
         SELECT si.product_id,
@@ -314,7 +317,7 @@
           <td style="font-weight:700">${p.name}</td>
           <td>${Units.normalizeUnit(p.unit)}</td>
           <td>${p.category_name || '-'}</td>
-          <td>${p.barcode || '-'}</td>
+          <td>${Barcodes.display(p) || '-'}</td>
           <td>${Units.fullQty(p.stock || 0, p.unit)}</td>
           <td>${Number(p.buy_price || 0).toLocaleString()}</td>
           <td>${Number(p.sell_price || 0).toLocaleString()}</td>
