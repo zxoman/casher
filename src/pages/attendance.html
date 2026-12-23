@@ -1,0 +1,341 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>الحضور والانصراف - نظام الكاشير</title>
+  <link rel="stylesheet" href="../css/style.css">
+</head>
+<body>
+  <div class="dashboard">
+    <aside class="sidebar">
+      <div class="logo"><span id="shopNameDisplay">...</span></div>
+      <nav></nav>
+      <div class="user-footer">
+        <div class="avatar" id="userAvatar">م</div>
+        <div>
+          <div class="user-name" id="userNameDisplay"></div>
+          <div class="user-role" id="userRoleDisplay"></div>
+        </div>
+        <a href="#" id="logoutBtn" title="تسجيل الخروج" style="color:var(--danger);text-decoration:none;font-size:18px;">🚪</a>
+      </div>
+    </aside>
+    <main class="main-content">
+      <div class="header">
+        <h2>🕒 الحضور والانصراف</h2>
+        <button class="btn btn-sm btn-primary" id="addAttendanceBtn" onclick="showManualModal()" style="display:none">➕ تسجيل يدوي</button>
+      </div>
+
+      <div id="attendanceCards" style="display:flex;gap:12px;flex-wrap:wrap;margin-bottom:16px;"></div>
+
+      <div class="card">
+        <div class="search-bar" style="margin-bottom:16px;display:flex;gap:8px;flex-wrap:wrap">
+          <input type="text" id="searchInput" placeholder="بحث بالاسم..." oninput="loadAttendance()" style="flex:1;min-width:180px">
+          <input type="date" id="filterDate" onchange="loadAttendance()">
+          <button class="btn btn-sm" onclick="setToday()">اليوم</button>
+          <button class="btn btn-sm" onclick="document.getElementById('filterDate').value='';loadAttendance()">مسح الفلتر</button>
+        </div>
+        <div style="overflow-x:auto">
+          <table>
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>المستخدم</th>
+                <th>التاريخ</th>
+                <th>الحضور</th>
+                <th>الانصراف</th>
+                <th>المدة</th>
+                <th>الحالة</th>
+                <th>ملاحظات</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="attendanceTable"></tbody>
+          </table>
+        </div>
+        <div id="noAttendance" style="display:none;text-align:center;padding:40px;color:var(--text-muted);">لا توجد سجلات حضور</div>
+        <div id="attendancePager" style="display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:12px 0 4px"></div>
+      </div>
+    </main>
+  </div>
+
+  <div id="manualModal" class="modal-overlay" style="display:none;">
+    <div class="modal" style="max-width:500px;">
+      <h2>تسجيل حضور يدوي</h2>
+      <div class="form-group">
+        <label>المستخدم *</label>
+        <select id="manUser" style="width:100%"></select>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>التاريخ *</label><input type="date" id="manDate" style="width:100%"></div>
+        <div class="form-group"><label>الحضور *</label><input type="time" id="manIn" style="width:100%"></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label>الانصراف</label><input type="time" id="manOut" style="width:100%"></div>
+        <div class="form-group"><label>ملاحظات</label><input type="text" id="manNotes" style="width:100%"></div>
+      </div>
+      <div id="manualHint" style="font-size:12px;color:var(--text-muted);margin-bottom:12px">سيتم حساب المدة تلقائيًا من وقت الحضور والانصراف.</div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-primary" onclick="saveManual()" style="flex:1">حفظ</button>
+        <button class="btn" style="background:var(--border);flex:1" onclick="closeManual()">إلغاء</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../js/pager.js"></script>
+  <script>
+    const user = JSON.parse(localStorage.getItem('user'));
+    if (!user) { window.location.href = 'login.html'; throw new Error('login required'); }
+
+    // Defined locally because sidebar.js loads after this script runs.
+    const esc = v => (v === null || v === undefined) ? '' : String(v)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+
+    function permits(action) {
+      if (user.role === 'admin') return true;
+      try {
+        const p = typeof user.permissions === 'string' ? JSON.parse(user.permissions) : user.permissions;
+        return !!(p && p.attendance && p.attendance[action] === true);
+      } catch (e) { return false; }
+    }
+
+    function pad(n) { return String(n).padStart(2, '0'); }
+
+    // The local calendar day, used for work_date and the "today" card.
+    function localDayString(d) {
+      const dt = d || new Date();
+      return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+    }
+
+    // Timestamps are stored as UTC "YYYY-MM-DD HH:MM:SS" (like sales).
+    function parseUTC(s) {
+      if (!s) return null;
+      return new Date(String(s).replace(' ', 'T') + 'Z');
+    }
+
+    // A date + time typed in the shop's local time, converted to the naive UTC
+    // string the database stores. This keeps duration arithmetic independent of
+    // the machine's timezone.
+    function localInputToUTC(dateStr, timeStr) {
+      const [y, m, d] = String(dateStr).split('-').map(Number);
+      const [hh, mm] = String(timeStr).split(':').map(Number);
+      const dt = new Date(y, m - 1, d, hh || 0, mm || 0, 0);
+      return dt.toISOString().slice(0, 19).replace('T', ' ');
+    }
+
+    function endOfLocalDayUTC(dateStr) {
+      const [y, m, d] = String(dateStr).split('-').map(Number);
+      const dt = new Date(y, m - 1, d, 23, 59, 59);
+      return dt.toISOString().slice(0, 19).replace('T', ' ');
+    }
+
+    function nowUTC() {
+      return new Date().toISOString().slice(0, 19).replace('T', ' ');
+    }
+
+    function minutesBetween(utcFrom, utcTo) {
+      const a = parseUTC(utcFrom), b = parseUTC(utcTo);
+      if (!a || !b) return null;
+      return Math.max(0, Math.round((b - a) / 60000));
+    }
+
+    function formatDuration(mins) {
+      if (mins === null || mins === undefined) return '—';
+      const h = Math.floor(mins / 60);
+      const m = mins % 60;
+      if (h > 0) return `${h} س ${m} د`;
+      return `${m} د`;
+    }
+
+    function formatTime(s) {
+      const d = parseUTC(s);
+      if (!d || isNaN(d)) return '—';
+      return d.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function liveMinutes(row) {
+      const diff = minutesBetween(row.check_in, nowUTC());
+      return diff === null ? 0 : diff;
+    }
+
+    const attPager = window.TablePager.create({
+      container: 'attendancePager', size: 20, label: 'سجل',
+      onGo: function () { loadAttendance(); }
+    });
+    function goToAttPage(n) { attPager.go(n); }
+
+    const today = localDayString();
+
+    async function loadCards() {
+      const rows = await window.api.db.all(
+        "SELECT check_in, check_out, duration FROM attendance WHERE work_date=?", [today]);
+      const present = rows.length;
+      const open = rows.filter(r => !r.check_out).length;
+      const minutes = rows.reduce((sum, r) => sum + (r.duration != null ? r.duration : liveMinutes(r)), 0);
+      document.getElementById('attendanceCards').innerHTML = `
+        <div class="card"><h3>🟢 حاضرون اليوم</h3><div class="value green">${present}</div></div>
+        <div class="card"><h3>⏳ لم يسجلوا انصراف</h3><div class="value blue">${open}</div></div>
+        <div class="card"><h3>⏱️ مجموع ساعات اليوم</h3><div class="value">${formatDuration(minutes)}</div></div>
+        <div class="card"><h3>📅 التاريخ</h3><div class="value" style="font-size:16px">${today}</div></div>
+      `;
+    }
+
+    async function loadAttendance() {
+      const q = document.getElementById('searchInput').value.trim();
+      const date = document.getElementById('filterDate').value;
+      attPager.syncFilter(JSON.stringify([q, date]));
+      let where = ' WHERE 1=1';
+      const params = [];
+      if (q) { where += ' AND user_name LIKE ?'; params.push('%' + q + '%'); }
+      if (date) { where += ' AND work_date = ?'; params.push(date); }
+
+      const cnt = await window.api.db.get("SELECT COUNT(*) AS c FROM attendance" + where, params);
+      const total = (cnt && cnt.c) || 0;
+      attPager.clamp(total);
+      const rows = await window.api.db.all(
+        "SELECT * FROM attendance" + where + " ORDER BY work_date DESC, check_in DESC, id DESC LIMIT ? OFFSET ?",
+        [...params, attPager.limit, attPager.offset]);
+      attPager.render(total);
+
+      const tbody = document.getElementById('attendanceTable');
+      const noDiv = document.getElementById('noAttendance');
+      if (!rows.length) {
+        tbody.innerHTML = '';
+        noDiv.style.display = 'block';
+        return;
+      }
+      noDiv.style.display = 'none';
+      const canEdit = permits('e');
+      const canDelete = permits('d');
+      tbody.innerHTML = rows.map(r => {
+        const open = !r.check_out;
+        const isToday = r.work_date === today;
+        let status;
+        if (!open) status = '<span style="color:var(--success);font-weight:700">✅ انصرف</span>';
+        else if (isToday) status = '<span style="color:#2980b9;font-weight:700">🟢 حاضر</span>';
+        else status = '<span style="color:var(--danger);font-weight:700">⚠️ لم يسجل انصراف</span>';
+
+        const dur = r.duration != null ? r.duration : (open && isToday ? liveMinutes(r) : null);
+        const actions = [];
+        if (open && canEdit) actions.push(`<button class="btn btn-sm" style="background:var(--warning);color:#000" onclick="checkoutRow(${r.id})">تسجيل انصراف</button>`);
+        if (canDelete) actions.push(`<button class="btn btn-sm btn-danger" onclick="deleteRow(${r.id})">حذف</button>`);
+
+        return `<tr>
+          <td>${r.id}</td>
+          <td style="font-weight:700">${esc(r.user_name)}</td>
+          <td>${esc(r.work_date)}</td>
+          <td>${formatTime(r.check_in)}</td>
+          <td>${formatTime(r.check_out)}</td>
+          <td>${formatDuration(dur)}</td>
+          <td>${status}</td>
+          <td style="font-size:12px;color:var(--text-secondary)">${esc(r.notes || '')}</td>
+          <td class="actions" style="display:flex;gap:4px">${actions.join('') || '—'}</td>
+        </tr>`;
+      }).join('');
+    }
+
+    function setToday() {
+      document.getElementById('filterDate').value = today;
+      loadAttendance();
+    }
+
+    async function checkoutRow(id) {
+      const r = await window.api.db.get("SELECT * FROM attendance WHERE id=?", [id]);
+      if (!r) { window.showAlert('السجل غير موجود', 'error'); return; }
+      if (r.check_out) { window.showAlert('السجل مسجل انصراف بالفعل', 'error'); return; }
+      if (!await window.showConfirm(`تسجيل انصراف ${r.user_name} الآن؟`)) return;
+      try {
+        // A row forgotten on an earlier day is closed at the end of that day,
+        // not "now", so it cannot inflate the recorded hours by days.
+        const out = r.work_date === localDayString() ? nowUTC() : endOfLocalDayUTC(r.work_date);
+        const duration = minutesBetween(r.check_in, out);
+        await window.api.db.run("UPDATE attendance SET check_out=?, duration=? WHERE id=?", [out, duration, id]);
+        window.showAlert('✅ تم تسجيل الانصراف');
+        loadCards();
+        loadAttendance();
+      } catch (err) {
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
+    }
+
+    async function deleteRow(id) {
+      const r = await window.api.db.get("SELECT * FROM attendance WHERE id=?", [id]);
+      if (!r) return;
+      if (!await window.showConfirm(`حذف سجل حضور ${r.user_name} بتاريخ ${r.work_date}؟`)) return;
+      try {
+        await window.api.db.run("DELETE FROM attendance WHERE id=?", [id]);
+        window.showAlert('تم حذف السجل');
+        loadCards();
+        loadAttendance();
+      } catch (err) {
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
+    }
+
+    let _users = [];
+    async function showManualModal() {
+      _users = await window.api.users.nameMap();
+      const sel = document.getElementById('manUser');
+      sel.innerHTML = '<option value="">اختر مستخدم</option>' + _users.map(u => `<option value="${u.id}">${esc(u.full_name)}</option>`).join('');
+      const now = new Date();
+      document.getElementById('manDate').value = localDayString(now);
+      document.getElementById('manIn').value = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+      document.getElementById('manOut').value = '';
+      document.getElementById('manNotes').value = '';
+      document.getElementById('manualModal').style.display = 'flex';
+      setTimeout(() => sel.focus(), 100);
+    }
+
+    function closeManual() { document.getElementById('manualModal').style.display = 'none'; }
+
+    async function saveManual() {
+      const uid = parseInt(document.getElementById('manUser').value, 10);
+      const date = document.getElementById('manDate').value;
+      const inTime = document.getElementById('manIn').value;
+      const outTime = document.getElementById('manOut').value;
+      const notes = document.getElementById('manNotes').value.trim();
+      if (!uid || !date || !inTime) { window.showAlert('المستخدم والتاريخ ووقت الحضور مطلوبة', 'error'); return; }
+
+      const checkIn = localInputToUTC(date, inTime);
+      const checkOut = outTime ? localInputToUTC(date, outTime) : null;
+      if (checkOut && minutesBetween(checkIn, checkOut) === null) {
+        window.showAlert('وقت غير صالح', 'error'); return;
+      }
+      if (checkOut && parseUTC(checkOut) <= parseUTC(checkIn)) {
+        window.showAlert('وقت الانصراف لازم يكون بعد وقت الحضور', 'error'); return;
+      }
+      const duration = checkOut ? minutesBetween(checkIn, checkOut) : null;
+      const picked = _users.find(u => u.id === uid);
+      const name = picked ? picked.full_name : '';
+
+      try {
+        const existing = await window.api.db.get(
+          "SELECT id FROM attendance WHERE user_id=? AND work_date=?", [uid, date]);
+        if (existing) {
+          if (!await window.showConfirm('يوجد سجل لهذا المستخدم في نفس اليوم. تحديثه بالبيانات الجديدة؟')) return;
+          await window.api.db.run(
+            "UPDATE attendance SET user_name=?, check_in=?, check_out=?, duration=?, notes=? WHERE id=?",
+            [name, checkIn, checkOut, duration, notes, existing.id]);
+        } else {
+          await window.api.db.run(
+            "INSERT INTO attendance (user_id, user_name, work_date, check_in, check_out, duration, notes) VALUES (?,?,?,?,?,?,?)",
+            [uid, name, date, checkIn, checkOut, duration, notes]);
+        }
+        closeManual();
+        window.showAlert('✅ تم حفظ سجل الحضور');
+        loadCards();
+        loadAttendance();
+      } catch (err) {
+        // The form stays open so the entered data is not lost.
+        window.showAlert(window.friendlyError(err && err.message ? err.message : err), 'error');
+      }
+    }
+
+    document.getElementById('addAttendanceBtn').style.display = permits('a') ? '' : 'none';
+    loadCards();
+    loadAttendance();
+  </script>
+  <script src="../js/sidebar.js"></script>
+</body>
+</html>

@@ -150,6 +150,7 @@ const pageMap = {
   'expenses.html': 'expenses',
   'cash.html': 'cash',
   'shifts.html': 'shifts',
+  'attendance.html': 'attendance',
   'reports.html': 'reports',
   'users.html': 'users',
   'backup.html': 'backup',
@@ -217,6 +218,7 @@ document.addEventListener('DOMContentLoaded', () => {
       { href: 'suppliers.html', icon: '📦', label: 'الموردين' },
       { href: 'expenses.html', icon: '💰', label: 'المصروفات' },
       { href: 'shifts.html', icon: '🕐', label: 'الشيفتات' },
+      { href: 'attendance.html', icon: '🕒', label: 'الحضور والانصراف' },
       { href: 'cash.html', icon: '🏦', label: 'الخزينة' }
     ] },
     { section: 'التقارير', links: [

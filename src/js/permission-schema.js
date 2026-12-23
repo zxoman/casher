@@ -21,6 +21,10 @@ const PERMISSION_SCHEMA = {
   expenses:   { label: 'المصروفات',        base: ['v', 'a', 'e', 'd'],  extras: {} },
   cash:       { label: 'الخزينة والدرج',   base: ['v'],                  extras: { drawer: 'حركة درج', treasury: 'حركة خزينة' } },
   shifts:     { label: 'الورديات',         base: ['v'],                  extras: { open: 'فتح شيفت', close: 'إنهاء شيفت' } },
+  // Check-in/check-out is automatic on login, so this page is the manager's
+  // view of the recorded days. Kept admin-only: a cashier should not browse
+  // everyone's working hours.
+  attendance: { label: 'الحضور والانصراف', base: ['v', 'a', 'e', 'd'],  extras: {}, adminOnly: true },
   reports:    { label: 'التقارير',         base: ['v'],                  extras: { export: 'تصدير / طباعة' } },
   users:      { label: 'المستخدمون',       base: ['v', 'a', 'e', 'd'],  extras: {}, adminOnly: true },
   backup:     { label: 'النسخ الاحتياطي',  base: ['v', 'a'],             extras: {}, adminOnly: true },

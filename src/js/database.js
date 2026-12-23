@@ -293,6 +293,24 @@ function createTables() {
       notes TEXT,
       FOREIGN KEY (user_id) REFERENCES users(id)
     );
+
+    -- One row per user per working day. Logging in opens the day (presence),
+    -- logging out / closing the app closes it (check-out). work_date is the
+    -- local calendar day, so a late-night shift still belongs to the day the
+    -- cashier actually came in. Times are stored in UTC like the sales table.
+    CREATE TABLE IF NOT EXISTS attendance (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL,
+      user_name TEXT NOT NULL,
+      work_date TEXT NOT NULL,
+      check_in DATETIME NOT NULL,
+      check_out DATETIME,
+      duration INTEGER,
+      notes TEXT,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_user_day ON attendance(user_id, work_date);
+    CREATE INDEX IF NOT EXISTS idx_attendance_day ON attendance(work_date DESC);
   `);
 
   // Add missing columns for existing databases

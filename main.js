@@ -110,6 +110,52 @@ function validPassword(p) {
   return typeof p === 'string' && p.length >= 4 && p.length <= 128;
 }
 
+// ====== Attendance ======
+// Presence is a side effect of the session itself: a successful login opens the
+// day, and logout or closing the app closes it. Neither path depends on the
+// attendance permission, so even a user who cannot see the page is still
+// recorded. work_date uses the local calendar day while the timestamps stay in
+// UTC, matching sales and keeping duration arithmetic timezone-independent.
+function localDayString(d) {
+  const dt = d || new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+}
+
+function attendanceCheckIn(user) {
+  if (!user || !user.id) return;
+  try {
+    const day = localDayString();
+    const row = db.get('SELECT id, check_out FROM attendance WHERE user_id=? AND work_date=?', [user.id, day]);
+    if (!row) {
+      db.run('INSERT INTO attendance (user_id, user_name, work_date, check_in) VALUES (?,?,?,CURRENT_TIMESTAMP)',
+        [user.id, user.full_name || '', day]);
+    } else if (row.check_out) {
+      // Came back after logging out earlier today: the day is open again.
+      // check_in keeps the first arrival of the day, which is what a daily
+      // attendance sheet should show.
+      db.run('UPDATE attendance SET check_out=NULL, duration=NULL WHERE id=?', [row.id]);
+    }
+  } catch (e) {
+    // Attendance must never stop someone from signing in.
+    console.error('attendance check-in failed:', e.message);
+  }
+}
+
+function attendanceCheckOut(userId) {
+  if (!userId) return;
+  try {
+    const row = db.get('SELECT id FROM attendance WHERE user_id=? AND check_out IS NULL ORDER BY work_date DESC, id DESC LIMIT 1', [userId]);
+    if (!row) return;
+    db.run(`UPDATE attendance
+            SET check_out=CURRENT_TIMESTAMP,
+                duration=MAX(0, CAST(ROUND((julianday(CURRENT_TIMESTAMP) - julianday(check_in)) * 1440) AS INTEGER))
+            WHERE id=?`, [row.id]);
+  } catch (e) {
+    console.error('attendance check-out failed:', e.message);
+  }
+}
+
 // ====== Raw-SQL guard for the generic db-* channels ======
 // The renderer legitimately needs ad-hoc SQL for reports and list screens, so we
 // keep the channel but fence it off. Writes are now checked against the
@@ -148,6 +194,9 @@ const TABLE_PERMS = {
   // list; deleting a product takes its barcodes with it (FK cascade).
   product_barcodes:    { i: [['products', 'a'], ['products', 'e']], u: [['products', 'e']],
                          d: [['products', 'e'], ['products', 'd']] },
+  // Attendance rows are normally written by the login/logout handlers. These
+  // rules only cover the manual corrections made from the attendance page.
+  attendance:          { i: [['attendance', 'a']], u: [['attendance', 'e']], d: [['attendance', 'd']] },
   customers:           { i: [['customers', 'a']], u: [['customers', 'e']], d: [['customers', 'd']] },
   suppliers:           { i: [['suppliers', 'a']], u: [['suppliers', 'e']], d: [['suppliers', 'd']] },
   // Selling and invoicing both create sales, so either module can insert them.
@@ -332,9 +381,12 @@ ipcMain.handle('auth-login', (_, username, password) => {
   if (!valid) return fail();
 
   loginAttempts.delete(uname);
+  // Signing in over another live session must close that user's day first.
+  if (sessionUserId && sessionUserId !== user.id) attendanceCheckOut(sessionUserId);
   sessionUserId = user.id;
   persistSession();
   persistPermissionUpgrade(user);
+  attendanceCheckIn(user);
   db.auditLog(user.id, 'تسجيل دخول', `تسجيل دخول المستخدم ${user.full_name}`);
   TelegramBot.sendNotification('login', { user: user.full_name });
   return { success: true, user: publicUser(user) };
@@ -342,7 +394,10 @@ ipcMain.handle('auth-login', (_, username, password) => {
 
 ipcMain.handle('auth-logout', () => {
   const u = currentUser();
-  if (u) db.auditLog(u.id, 'تسجيل خروج', `تسجيل خروج المستخدم ${u.full_name}`);
+  if (u) {
+    attendanceCheckOut(u.id);
+    db.auditLog(u.id, 'تسجيل خروج', `تسجيل خروج المستخدم ${u.full_name}`);
+  }
   sessionUserId = null;
   persistSession();
   return { success: true };
@@ -385,6 +440,8 @@ ipcMain.handle('auth-createAdmin', (_, username, password, fullName) => {
     const info = db.run('INSERT INTO users (username, password, role, full_name) VALUES (?, ?, ?, ?)', [uname, hash, 'admin', name]);
     sessionUserId = Number(info.lastInsertRowid);
     persistSession();
+    // Setup opens a real session, so it counts as the admin's first work day.
+    attendanceCheckIn({ id: sessionUserId, full_name: name });
     return { success: true };
   }
 
@@ -522,7 +579,7 @@ ipcMain.handle('auth-deleteUser', (_, id) => {
   }
   // Keep history intact: a user with any recorded movement can only be
   // deactivated, never deleted. These are the tables with a real user_id column.
-  const USER_REF_TABLES = ['sales', 'purchases', 'expenses', 'returns', 'shifts',
+  const USER_REF_TABLES = ['sales', 'purchases', 'expenses', 'returns', 'shifts', 'attendance',
     'drawer_log', 'treasury_log', 'cash_log', 'suspended_invoices', 'audit_log'];
   const refs = db.get(
     `SELECT (${USER_REF_TABLES.map(t => `(SELECT COUNT(*) FROM ${t} WHERE user_id = ?)`).join(' + ')}) AS c`,
@@ -543,6 +600,7 @@ const PAGE_MODULE = {
   'products.html': 'products', 'categories.html': 'categories', 'promotions.html': 'promotions',
   'purchases.html': 'purchases', 'customers.html': 'customers', 'suppliers.html': 'suppliers',
   'expenses.html': 'expenses', 'cash.html': 'cash', 'shifts.html': 'shifts',
+  'attendance.html': 'attendance',
   'reports.html': 'reports', 'users.html': 'users', 'backup.html': 'backup',
   'settings.html': 'settings'
 };
@@ -1569,6 +1627,8 @@ app.on('before-quit', () => {
         "try { localStorage.removeItem('user'); localStorage.removeItem('loginTime'); } catch (e) {}");
     }
   } catch (e) { /* window already gone */ }
+  // Closing the app is a logout, so it has to close the attendance day too.
+  attendanceCheckOut(sessionUserId);
   sessionUserId = null;
   persistSession();
 });
