@@ -17,3 +17,9 @@ backups/
 Thumbs.db
 .vscode/
 .idea/
+
+# Android release signing (keep keys out of git; backups live outside the repo)
+mobile/android/keystore/
+*.jks
+*.keystore
+keystore.properties

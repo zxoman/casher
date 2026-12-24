@@ -81,6 +81,54 @@
             <button type="submit" class="btn btn-primary">تطبيق</button>
           </form>
         </div>
+        <div class="card" style="grid-column:1/-1;">
+          <h3 style="margin-bottom:16px;">📱 تطبيق الموبايل (Tailscale)</h3>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:16px;">
+            <div>
+              <div class="form-group">
+                <label>حالة سيرفر الموبايل (قراءة فقط)</label>
+                <div id="mobileServerStatus" style="padding:8px 12px;border-radius:6px;font-weight:600;background:var(--bg);">جاري التحميل...</div>
+              </div>
+              <div class="form-row" style="align-items:flex-end;">
+                <div class="form-group"><label>البورت</label><input type="number" id="mobilePort" min="1024" max="65535" step="1" style="width:120px;"></div>
+                <div class="form-group" style="display:flex;gap:6px;flex-wrap:wrap;padding-bottom:2px;">
+                  <button class="btn btn-sm btn-primary" onclick="saveMobilePort()">حفظ البورت</button>
+                  <button class="btn btn-sm" id="mobileToggleBtn" onclick="toggleMobileServer()">تشغيل</button>
+                  <button class="btn btn-sm" onclick="testMobileServer()">اختبار</button>
+                </div>
+              </div>
+              <div class="form-group">
+                <label>حالة Tailscale</label>
+                <div id="tailscaleStatus" style="padding:8px 12px;border-radius:6px;font-weight:600;background:var(--bg);">جاري الفحص...</div>
+              </div>
+              <div class="form-group" id="mobileUrlRow" style="display:none;">
+                <label>العنوان اللي تكتبه في تطبيق الموبايل</label>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="text" id="mobileUrl" readonly style="direction:ltr;flex:1">
+                  <button class="btn btn-sm" onclick="copyMobileText('mobileUrl')">نسخ</button>
+                </div>
+              </div>
+              <div class="form-group" id="mobileCmdRow" style="display:none;">
+                <label>أمر التفعيل (مرة واحدة في CMD على جهاز الكاشير)</label>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="text" id="mobileCmd" readonly style="direction:ltr;flex:1;font-size:12px">
+                  <button class="btn btn-sm" onclick="copyMobileText('mobileCmd')">نسخ</button>
+                </div>
+                <small style="color:var(--text-secondary);font-size:11px;">بعد تشغيل الأمر افتح تطبيق الموبايل واكتب العنوان أعلاه. لازم Tailscale شغال على الكمبيوتر والتليفون بنفس الحساب.</small>
+              </div>
+            </div>
+            <div>
+              <label style="display:block;margin-bottom:8px;">الجلسات النشطة (الأجهزة المسجّلة)</label>
+              <div style="overflow-x:auto;max-height:230px;">
+                <table>
+                  <thead><tr><th>الجهاز</th><th>آخر استخدام</th><th></th></tr></thead>
+                  <tbody id="mobileSessionsTable"><tr><td colspan="3" style="color:var(--text-secondary)">لا توجد بيانات</td></tr></tbody>
+                </table>
+              </div>
+              <button class="btn btn-sm btn-danger" style="margin-top:8px" onclick="revokeAllMobileSessions()">تسجيل خروج كل الأجهزة</button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="card" style="margin-top:20px;">
         <h3 style="margin-bottom:16px;">💰 العملات</h3>
@@ -245,7 +293,154 @@
     const savedTheme = localStorage.getItem('theme');
     if (savedTheme === 'dark') document.body.classList.add('dark-mode');
 
+    // ===== Mobile monitoring server panel =====
+    function escHtml(v) {
+      return String(v === null || v === undefined ? '' : v)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+    }
+
+    function renderMobileStatus(st) {
+      const el = document.getElementById('mobileServerStatus');
+      const btn = document.getElementById('mobileToggleBtn');
+      if (!st) { el.textContent = 'غير معروف'; return; }
+      if (st.running) {
+        el.textContent = '✅ شغال على http://127.0.0.1:' + st.port;
+        el.style.color = 'var(--success)';
+        btn.textContent = 'إيقاف السيرفر';
+        btn.style.background = 'var(--danger)';
+        btn.style.color = '#fff';
+      } else if (st.error) {
+        el.textContent = '❌ ' + st.error;
+        el.style.color = 'var(--danger)';
+        btn.textContent = 'تشغيل السيرفر';
+        btn.style.background = '';
+        btn.style.color = '';
+      } else {
+        el.textContent = '⏹️ متوقف';
+        el.style.color = 'var(--warning)';
+        btn.textContent = 'تشغيل السيرفر';
+        btn.style.background = 'var(--success)';
+        btn.style.color = '#fff';
+      }
+      const portInput = document.getElementById('mobilePort');
+      if (document.activeElement !== portInput) portInput.value = st.configuredPort || 47800;
+    }
+
+    function renderTailscale(ts) {
+      const el = document.getElementById('tailscaleStatus');
+      const urlRow = document.getElementById('mobileUrlRow');
+      const cmdRow = document.getElementById('mobileCmdRow');
+      if (!ts || !ts.installed) {
+        el.textContent = '❌ Tailscale غير متسطّب على الجهاز';
+        el.style.color = 'var(--danger)';
+        urlRow.style.display = 'none';
+        cmdRow.style.display = 'none';
+        return;
+      }
+      if (!ts.connected) {
+        el.textContent = '⚠️ Tailscale مش متصل (' + (ts.backendState || 'متوقف') + ')';
+        el.style.color = 'var(--warning)';
+        urlRow.style.display = 'none';
+      } else {
+        el.textContent = '✅ متصل — ' + (ts.dnsName || ts.ip || '');
+        el.style.color = 'var(--success)';
+        if (ts.serveUrl) {
+          document.getElementById('mobileUrl').value = ts.serveUrl;
+          urlRow.style.display = '';
+        } else {
+          urlRow.style.display = 'none';
+        }
+      }
+      if (ts.suggestedCommand) {
+        document.getElementById('mobileCmd').value = ts.suggestedCommand;
+        cmdRow.style.display = '';
+      }
+    }
+
+    function renderMobileSessions(sessions) {
+      const tbody = document.getElementById('mobileSessionsTable');
+      if (!sessions || !sessions.length) {
+        tbody.innerHTML = '<tr><td colspan="3" style="color:var(--text-secondary)">لا توجد أجهزة مسجّلة</td></tr>';
+        return;
+      }
+      tbody.innerHTML = sessions.map(s => `
+        <tr>
+          <td>${escHtml(s.device_name || 'تليفون')}<div style="font-size:11px;color:var(--text-secondary)">${escHtml(s.user_name)}</div></td>
+          <td style="font-size:12px">${s.last_used_at ? new Date(s.last_used_at).toLocaleString('ar-EG') : '-'}</td>
+          <td><button class="btn btn-sm btn-danger" onclick="revokeMobileSession(${s.id})">خروج</button></td>
+        </tr>`).join('');
+    }
+
+    async function loadMobilePanel() {
+      try {
+        const res = await window.api.mobile.status();
+        if (res && res.success) {
+          renderMobileStatus(res.status);
+          renderMobileSessions(res.sessions || []);
+        }
+        const ts = await window.api.mobile.tailscale();
+        renderTailscale(ts);
+      } catch (e) {
+        document.getElementById('mobileServerStatus').textContent = '❌ تعذر قراءة الحالة';
+      }
+    }
+
+    async function saveMobilePort() {
+      const port = parseInt(document.getElementById('mobilePort').value, 10);
+      const res = await window.api.mobile.setPort(port);
+      if (!res.success) { window.showAlert(res.message || 'تعذر حفظ البورت', 'error'); renderMobileStatus(res.status); return; }
+      showMsg('✅ تم حفظ البورت');
+      await loadMobilePanel();
+    }
+
+    async function toggleMobileServer() {
+      const running = document.getElementById('mobileToggleBtn').textContent.includes('إيقاف');
+      const res = running ? await window.api.mobile.stop() : await window.api.mobile.start();
+      if (res && res.success === false) {
+        window.showAlert(res.message || 'تعذر تشغيل السيرفر', 'error');
+      } else {
+        showMsg(running ? '✅ تم إيقاف السيرفر' : '✅ تم تشغيل السيرفر');
+      }
+      await loadMobilePanel();
+    }
+
+    async function testMobileServer() {
+      const res = await window.api.mobile.test();
+      if (res && res.success) showMsg('✅ السيرفر مستجيب (' + res.latencyMs + 'ms)');
+      else window.showAlert((res && res.message) || 'السيرفر مش مستجيب', 'error');
+    }
+
+    async function revokeMobileSession(id) {
+      if (!await window.showConfirm('تسجيل خروج الجهاز ده من تطبيق الموبايل؟')) return;
+      await window.api.mobile.revokeSession(id);
+      showMsg('✅ تم تسجيل خروج الجهاز');
+      await loadMobilePanel();
+    }
+
+    async function revokeAllMobileSessions() {
+      if (!await window.showConfirm('تسجيل خروج كل الأجهزة المسجّلة؟')) return;
+      await window.api.mobile.revokeAll();
+      showMsg('✅ تم تسجيل خروج كل الأجهزة');
+      await loadMobilePanel();
+    }
+
+    function copyMobileText(id) {
+      const input = document.getElementById(id);
+      if (!input || !input.value) return;
+      input.select();
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(input.value);
+        else document.execCommand('copy');
+        showMsg('✅ تم النسخ');
+      } catch (e) {
+        document.execCommand('copy');
+        showMsg('✅ تم النسخ');
+      }
+    }
+
     loadSettings();
+    loadMobilePanel();
 
   </script>
   <script src="../js/sidebar.js"></script>

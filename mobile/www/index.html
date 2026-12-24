@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#1a73e8">
+  <meta name="format-detection" content="telephone=no">
+  <title>متابعة الكاشير</title>
+  <link rel="icon" href="img/icon.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+
+  <!-- ===== Login ===== -->
+  <section id="loginScreen" class="login-screen hidden">
+    <div class="login-wrap">
+      <div class="login-brand">
+        <div class="brand-icon"><img src="img/logo.png" alt=""></div>
+        <h1>متابعة الكاشير</h1>
+        <p>شوف مبيعات وأرباح المحل من أي مكان</p>
+      </div>
+      <form id="loginForm" class="login-card" novalidate>
+        <div id="loginError" class="login-error hidden"></div>
+        <div class="field">
+          <label for="loginServer">عنوان السيرفر (Tailscale)</label>
+          <input type="url" id="loginServer" dir="ltr" placeholder="https://my-pc.tailxxxx.ts.net" autocomplete="url" inputmode="url" spellcheck="false" autocapitalize="off">
+          <div class="hint">هتلاقي العنوان في إعدادات برنامج الكاشير على الكمبيوتر ← تطبيق الموبايل (Tailscale).</div>
+        </div>
+        <div class="field">
+          <label for="loginUser">اسم المستخدم (مدير)</label>
+          <input type="text" id="loginUser" dir="ltr" autocomplete="username" spellcheck="false" autocapitalize="off" placeholder="admin">
+        </div>
+        <div class="field">
+          <label for="loginPass">كلمة المرور</label>
+          <div class="pass-wrap">
+            <input type="password" id="loginPass" dir="ltr" autocomplete="current-password" placeholder="••••••••">
+            <button type="button" id="togglePass" class="pass-toggle" aria-label="إظهار كلمة المرور">👁️</button>
+          </div>
+        </div>
+        <button type="submit" id="loginBtn" class="btn btn-primary btn-block">تسجيل الدخول</button>
+      </form>
+      <div class="login-foot">الاتصال مشفر عبر Tailscale<br>للمدير فقط · قراءة فقط</div>
+    </div>
+  </section>
+
+  <!-- ===== Main app ===== -->
+  <div id="mainApp" class="app-shell hidden">
+    <header class="app-header">
+      <div class="header-main">
+        <button id="backBtn" class="back-btn hidden" type="button" aria-label="رجوع">→</button>
+        <div id="headerLogo" class="header-logo">ك</div>
+        <div class="header-titles">
+          <div id="headerTitle" class="header-title">نظام الكاشير</div>
+          <div id="headerSub" class="header-sub"></div>
+        </div>
+        <button id="refreshBtn" class="icon-btn" type="button" aria-label="تحديث">⟳</button>
+      </div>
+      <div id="staleBanner" class="banner stale hidden"></div>
+    </header>
+
+    <main id="content" class="content"></main>
+
+    <nav class="bottom-nav" aria-label="التنقل">
+      <button class="nav-item" type="button" data-nav="home"><span class="nav-ico">🏠</span><span>الرئيسية</span></button>
+      <button class="nav-item" type="button" data-nav="sales"><span class="nav-ico">🧾</span><span>الفواتير</span></button>
+      <button class="nav-item" type="button" data-nav="stock"><span class="nav-ico">📦</span><span>المخزون</span></button>
+      <button class="nav-item" type="button" data-nav="cash"><span class="nav-ico">💵</span><span>الكاش</span></button>
+      <button class="nav-item" type="button" data-nav="more"><span class="nav-ico">☰</span><span>المزيد</span></button>
+    </nav>
+  </div>
+
+  <div id="modalRoot"></div>
+  <div id="toastRoot" class="toast-root"></div>
+
+  <!-- Capacitor bridge + native plugins (UMD bundles copied from node_modules) -->
+  <script src="vendor/capacitor.js"></script>
+  <script src="vendor/capacitor-app.js"></script>
+  <script src="vendor/capacitor-status-bar.js"></script>
+  <script src="vendor/capacitor-preferences.js"></script>
+  <script src="vendor/capacitor-secure-storage.js"></script>
+  <script src="vendor/chart.umd.min.js"></script>
+
+  <script src="js/api.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

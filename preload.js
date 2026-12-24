@@ -75,5 +75,16 @@ contextBridge.exposeInMainWorld('api', {
     setDefault: (id) => ipcRenderer.invoke('currency-setDefault', id),
     add: (code, name, symbol, rate) => ipcRenderer.invoke('currency-add', code, name, symbol, rate),
     delete: (id) => ipcRenderer.invoke('currency-delete', id),
+  },
+
+  mobile: {
+    status: () => ipcRenderer.invoke('mobile-api-status'),
+    start: () => ipcRenderer.invoke('mobile-api-start'),
+    stop: () => ipcRenderer.invoke('mobile-api-stop'),
+    setPort: (port) => ipcRenderer.invoke('mobile-api-setPort', port),
+    test: () => ipcRenderer.invoke('mobile-api-test'),
+    tailscale: () => ipcRenderer.invoke('mobile-api-tailscale'),
+    revokeSession: (id) => ipcRenderer.invoke('mobile-api-revokeSession', id),
+    revokeAll: () => ipcRenderer.invoke('mobile-api-revokeAll'),
   }
 });

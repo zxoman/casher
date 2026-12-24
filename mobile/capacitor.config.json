@@ -1,0 +1,18 @@
+{
+  "appId": "com.casherapp.mobile",
+  "appName": "متابعة الكاشير",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DARK",
+      "backgroundColor": "#1a73e8"
+    }
+  }
+}

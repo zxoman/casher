@@ -311,6 +311,21 @@ function createTables() {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS idx_attendance_user_day ON attendance(user_id, work_date);
     CREATE INDEX IF NOT EXISTS idx_attendance_day ON attendance(work_date DESC);
+
+    -- Tokens issued by the read-only mobile monitoring API. Only the SHA-256
+    -- hash is kept, so a leaked database backup cannot be used to sign in.
+    CREATE TABLE IF NOT EXISTS mobile_sessions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      token_hash TEXT UNIQUE NOT NULL,
+      user_id INTEGER NOT NULL,
+      device_name TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_used_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      expires_at DATETIME NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_mobile_sessions_token ON mobile_sessions(token_hash);
+    CREATE INDEX IF NOT EXISTS idx_mobile_sessions_user ON mobile_sessions(user_id);
   `);
 
   // Add missing columns for existing databases

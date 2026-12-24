@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, powerSaveBlocker } = require('electron');
 const path = require('path');
 const {
   BASE_ACTIONS, PERMISSION_SCHEMA, PERMISSION_KEYS, schemaKeys,
@@ -10,8 +10,10 @@ const bcrypt = require('bcryptjs');
 const db = require('./src/js/database');
 const Units = require('./src/js/units');
 const TelegramBot = require('./src/js/bot/telegram');
+const MobileApi = require('./src/js/mobile-api');
 
 let mainWindow;
+let powerBlockerId = null;
 
 // ====== Session & Authorization ======
 // The main process is the ONLY authority on who is logged in. The renderer
@@ -316,6 +318,11 @@ function createWindow(userDir) {
     }
     db.initialize(userDir);
     TelegramBot.initialize();
+    // Read-only API for the owner's phone. Loopback only; exposed over HTTPS
+    // by Tailscale Serve, so no router port is ever opened.
+    if (MobileApi.isEnabled()) {
+      MobileApi.start().catch(err => console.error('[mobile-api] failed to start:', err.message));
+    }
 
     // The session is deliberately NOT restored here. Logging out on quit (see the
     // before-quit handler) means a closed app must ask for the password again, and
@@ -353,6 +360,87 @@ ipcMain.handle('db-setSetting', (_, key, value) => {
   }
   requireAdmin();
   return db.setSetting(key, value);
+});
+
+// ====== Mobile monitoring server (loopback + Tailscale Serve) ======
+// Admin-only controls for the read-only API. The API authenticates the phone
+// with its own bearer tokens; these handlers only start/stop/inspect it.
+ipcMain.handle('mobile-api-status', () => {
+  const g = adminGate(); if (g.error) return g.error;
+  return { success: true, status: MobileApi.status(), sessions: MobileApi.listSessions() };
+});
+
+ipcMain.handle('mobile-api-tailscale', async () => {
+  const g = adminGate(); if (g.error) return g.error;
+  return MobileApi.tailscaleInfo();
+});
+
+ipcMain.handle('mobile-api-start', async () => {
+  const g = adminGate(); if (g.error) return g.error;
+  try {
+    db.setSetting('mobile_api_enabled', '1');
+    const status = await MobileApi.start();
+    return { success: true, status };
+  } catch (e) {
+    return { success: false, message: e.message, status: MobileApi.status() };
+  }
+});
+
+ipcMain.handle('mobile-api-stop', async () => {
+  const g = adminGate(); if (g.error) return g.error;
+  db.setSetting('mobile_api_enabled', '0');
+  const status = await MobileApi.stop();
+  return { success: true, status };
+});
+
+ipcMain.handle('mobile-api-setPort', async (_, port) => {
+  const g = adminGate(); if (g.error) return g.error;
+  const p = Number(port);
+  if (!MobileApi.validPort(p)) return { success: false, message: 'رقم البورت لازم يكون بين 1024 و 65535', status: MobileApi.status() };
+  db.setSetting('mobile_api_port', String(p));
+  if (MobileApi.status().running) {
+    await MobileApi.stop();
+    try {
+      const status = await MobileApi.start(p);
+      return { success: true, status };
+    } catch (e) {
+      return { success: false, message: e.message, status: MobileApi.status() };
+    }
+  }
+  return { success: true, status: MobileApi.status() };
+});
+
+ipcMain.handle('mobile-api-test', async () => {
+  const g = adminGate(); if (g.error) return g.error;
+  const st = MobileApi.status();
+  if (!st.running) return { success: false, message: 'السيرفر مش شغال' };
+  const http = require('http');
+  const started = Date.now();
+  return await new Promise(resolve => {
+    const req = http.get({ host: '127.0.0.1', port: st.port, path: '/api/health', timeout: 2500 }, res => {
+      let body = '';
+      res.on('data', c => { body += c; });
+      res.on('end', () => {
+        try {
+          resolve({ success: true, latencyMs: Date.now() - started, health: JSON.parse(body) });
+        } catch (e) {
+          resolve({ success: false, message: 'رد غير متوقع من السيرفر' });
+        }
+      });
+    });
+    req.on('timeout', () => { req.destroy(); resolve({ success: false, message: 'السيرفر مش مستجيب' }); });
+    req.on('error', () => resolve({ success: false, message: 'تعذر الاتصال بالسيرفر' }));
+  });
+});
+
+ipcMain.handle('mobile-api-revokeSession', (_, id) => {
+  const g = adminGate(); if (g.error) return g.error;
+  return MobileApi.revokeSession(id);
+});
+
+ipcMain.handle('mobile-api-revokeAll', () => {
+  const g = adminGate(); if (g.error) return g.error;
+  return MobileApi.revokeAllSessions();
 });
 
 ipcMain.handle('auth-login', (_, username, password) => {
@@ -556,6 +644,8 @@ ipcMain.handle('auth-updateUser', (_, id, username, role, fullName, isActive, pe
   }
   const perms = role === 'admin' ? null : JSON.stringify(normalizePermissions(permissions));
   db.run('UPDATE users SET username=?, role=?, full_name=?, is_active=?, permissions=? WHERE id=?', [username, role, fullName, isActive ? 1 : 0, perms, id]);
+  // A deactivated or demoted admin must lose their phone sessions at once.
+  if (!isActive || role !== 'admin') MobileApi.revokeUserSessions(id);
   return { success: true };
 });
 
@@ -565,6 +655,8 @@ ipcMain.handle('auth-resetPassword', (_, id, newPassword) => {
   if (!db.get('SELECT id FROM users WHERE id = ?', [id])) return { success: false, message: 'المستخدم غير موجود' };
   const hash = bcrypt.hashSync(newPassword, 10);
   db.run('UPDATE users SET password=? WHERE id=?', [hash, id]);
+  // Changing the password signs the phone app out everywhere.
+  MobileApi.revokeUserSessions(id);
   return { success: true };
 });
 
@@ -588,6 +680,9 @@ ipcMain.handle('auth-deleteUser', (_, id) => {
   if (refs.c > 0) {
     return { success: false, message: `المستخدم ده مسجّل في ${refs.c} حركة، فممنوعش يتحذف. اقفل حسابه بدل الحذف عشان السجل يفضل محفوظ.` };
   }
+  // mobile_sessions has a foreign key to users, so clear any phone sessions
+  // first or the delete fails with a raw constraint error.
+  MobileApi.revokeUserSessions(id);
   db.run('DELETE FROM users WHERE id=?', [id]);
   return { success: true };
 });
@@ -1610,6 +1705,13 @@ ipcMain.handle('currency-delete', (_, id) => {
 
 app.whenReady().then(() => {
   const userDir = app.getPath('userData');
+  // Keep the shop PC awake while the cashier app is open so the phone can
+  // always reach the monitoring API over Tailscale (the screen may still turn off).
+  try {
+    if (powerBlockerId === null || !powerSaveBlocker.isStarted(powerBlockerId)) {
+      powerBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    }
+  } catch (e) { console.error('[power] failed to prevent sleep:', e.message); }
   createWindow(userDir);
 });
 app.on('window-all-closed', () => {
@@ -1631,6 +1733,11 @@ app.on('before-quit', () => {
   attendanceCheckOut(sessionUserId);
   sessionUserId = null;
   persistSession();
+  try { MobileApi.stop(); } catch (e) { /* server already gone */ }
+  if (powerBlockerId !== null) {
+    try { powerSaveBlocker.stop(powerBlockerId); } catch (e) {}
+    powerBlockerId = null;
+  }
 });
 
 app.on('activate', () => {
